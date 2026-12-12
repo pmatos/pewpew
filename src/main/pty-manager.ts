@@ -28,7 +28,7 @@ import {
   parseRemoteAgentState,
   type RemoteAgentState,
 } from './remote-agent-state'
-import { getSandboxConfig, resolvePath } from './config'
+import { getSandboxConfig, getSystemdSlice, resolvePath } from './config'
 import { tmuxSessionFor, TMUX_SESSION_PREFIX } from './session-record'
 import type { AgentTool, Host } from '../shared/types'
 
@@ -483,6 +483,40 @@ function buildLocalSandboxPrefix(
   })
 }
 
+// Each session gets its own scope rather than sharing the tmux server's cgroup:
+// the slice's limits then cover the agent and every build it spawns, and
+// systemd-oomd (which kills whole cgroups) takes out one session, not all.
+// ManagedOOMPreference=avoid makes oomd pick any other scope in the slice (such
+// as a build the agent started in its own scope) before an agent session.
+export function buildSlicePrefix(slice: string | null, tmuxSession: string): string[] {
+  if (!slice) return []
+  const unit = `${tmuxSession}-${Date.now().toString(36)}`.replace(/[^A-Za-z0-9:_.-]/g, '_')
+  return [
+    'systemd-run',
+    '--user',
+    '--scope',
+    '--quiet',
+    '--collect',
+    `--slice=${slice}`,
+    `--unit=${unit}`,
+    '--property=ManagedOOMPreference=avoid',
+    '--',
+  ]
+}
+
+function buildLocalSlicePrefix(sessionId: string, tmuxSession: string): string[] {
+  const slice = getSystemdSlice()
+  if (!slice) return []
+  if (!commandAvailable('systemd-run')) {
+    console.warn(
+      `Session ${sessionId}: systemdSlice is set to ${slice} but systemd-run is not on PATH, ` +
+        'spawning outside the slice'
+    )
+    return []
+  }
+  return buildSlicePrefix(slice, tmuxSession)
+}
+
 // Returns whether this session's agent process is running inside the bwrap
 // sandbox — false when the tool is claude (never sandboxed, see
 // buildAgentArgs), projectPath was omitted, sandboxing is disabled in
@@ -505,7 +539,12 @@ export function createPty(sessionId: string, cwd: string, options?: SpawnOptions
 
   const tmuxSession = tmuxSessionFor(sessionId)
   const sandboxPrefix = buildLocalSandboxPrefix(sessionId, options?.projectPath, cwd, options?.tool)
-  const agentArgs = [...AGENT_ENV_SCRUB, ...sandboxPrefix, ...buildAgentArgs(options)]
+  const agentArgs = [
+    ...AGENT_ENV_SCRUB,
+    ...buildLocalSlicePrefix(sessionId, tmuxSession),
+    ...sandboxPrefix,
+    ...buildAgentArgs(options),
+  ]
 
   // Create a detached tmux session that directly runs the agent CLI.
   // Using tmux's shell command avoids issues with interactive shell init (omz, etc.)

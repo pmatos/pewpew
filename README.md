@@ -59,6 +59,7 @@ Edit `~/.config/pewpew/config.json`:
 - `scanDirs` — directories to scan for git repos
 - `uiScale` — UI zoom factor (try `1.3` for HiDPI displays)
 - `sidebarWidth` — sidebar width in pixels
+- `systemdSlice` — optional systemd `--user` slice (e.g. `"heavy.slice"`) for local agent sessions. Each session runs in its own transient scope under that slice (via `systemd-run --user --scope`), so the slice's CPU/memory limits cover the agent and everything it spawns, and systemd-oomd kills one session rather than all of them. Unset by default.
 
 ## Keyboard shortcuts
 
