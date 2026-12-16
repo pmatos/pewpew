@@ -61,6 +61,9 @@ export interface AppConfig {
   bulkOpenConfirmThreshold: number
   reconnect: ReconnectConfig
   sandbox: SandboxConfig
+  // systemd --user slice (e.g. "heavy.slice") that local agent sessions run
+  // in, each as its own transient scope. null runs them wherever pewpew runs.
+  systemdSlice: string | null
 }
 
 export const CONFIG_DIR = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'pewpew')
@@ -87,6 +90,7 @@ const DEFAULT_CONFIG: AppConfig = {
   bulkOpenConfirmThreshold: 20,
   reconnect: { enabled: true, initialDelayMs: 1000, maxDelayMs: 30000 },
   sandbox: { enabled: true, extraWritablePaths: [] },
+  systemdSlice: null,
 }
 
 export function shouldWarnGitignore(projectPath: string): boolean {
@@ -147,6 +151,18 @@ export function getReconnectConfig(): ReconnectConfig {
 
 export function getSandboxConfig(): SandboxConfig {
   return { ...DEFAULT_CONFIG.sandbox, ...(getConfig().sandbox ?? {}) }
+}
+
+const SLICE_NAME = /^[A-Za-z0-9:_.-]+\.slice$/
+
+export function getSystemdSlice(): string | null {
+  const slice = getConfig().systemdSlice
+  if (slice == null || slice === '') return null
+  if (typeof slice !== 'string' || !SLICE_NAME.test(slice)) {
+    console.warn(`Ignoring invalid systemdSlice in config.json: ${JSON.stringify(slice)}`)
+    return null
+  }
+  return slice
 }
 
 export function saveConfig(config: AppConfig): void {

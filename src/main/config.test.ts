@@ -8,7 +8,7 @@ vi.mock('fs', () => ({
 }))
 
 import { readFileSync } from 'fs'
-import { getReconnectConfig, getSandboxConfig } from './config'
+import { getReconnectConfig, getSandboxConfig, getSystemdSlice } from './config'
 
 describe('getReconnectConfig', () => {
   beforeEach(() => vi.clearAllMocks())
@@ -53,5 +53,29 @@ describe('getSandboxConfig', () => {
       enabled: true,
       extraWritablePaths: ['~/scratch', '/tmp/build'],
     })
+  })
+})
+
+describe('getSystemdSlice', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('is null by default', () => {
+    vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ scanDirs: ['~/x'] }))
+    expect(getSystemdSlice()).toBeNull()
+  })
+
+  it('returns a valid slice name', () => {
+    vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ systemdSlice: 'heavy.slice' }))
+    expect(getSystemdSlice()).toBe('heavy.slice')
+  })
+
+  it('ignores a value that is not a slice unit name', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    for (const bad of ['heavy', 'a b.slice', '--user.slice;x', 42]) {
+      vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ systemdSlice: bad }))
+      expect(getSystemdSlice()).toBeNull()
+    }
+    expect(warn).toHaveBeenCalledTimes(4)
+    warn.mockRestore()
   })
 })

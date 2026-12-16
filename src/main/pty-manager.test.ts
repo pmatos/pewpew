@@ -30,6 +30,7 @@ const state = {
   releaseCalls: [] as string[],
   broadcasts: [] as Array<[string, unknown]>,
   captureOutput: '',
+  systemdSlice: null as string | null,
 }
 
 interface FakePty {
@@ -78,6 +79,11 @@ const lastPty = (): FakePty => {
   if (!p) throw new Error('no pty was spawned')
   return p
 }
+
+vi.mock('./config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./config')>()),
+  getSystemdSlice: () => state.systemdSlice,
+}))
 
 vi.mock('child_process', () => ({
   execFileSync: (file: string, args: string[]) => {
@@ -167,6 +173,7 @@ import { homedir } from 'os'
 import { join } from 'path'
 import {
   buildAgentArgs,
+  buildSlicePrefix,
   createPty,
   captureThumbnails,
   createRemotePty,
@@ -482,6 +489,59 @@ describe('createPty', () => {
     expect(argv).toEqual(buildAgentArgs({ tool: 'claude' }))
     expect(state.mkdirCalls).toEqual([])
     expect(warnSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('systemd slice placement', () => {
+  beforeEach(() => {
+    state.tmuxAvailable = true
+    state.tmuxCalls = []
+    state.liveTmuxServers = new Set(['pewpew'])
+  })
+
+  afterEach(() => {
+    state.systemdSlice = null
+  })
+
+  it('builds no prefix when no slice is configured', () => {
+    expect(buildSlicePrefix(null, 'pewpew-s1')).toEqual([])
+  })
+
+  it('runs each session in its own scope under the slice', () => {
+    const prefix = buildSlicePrefix('heavy.slice', 'pewpew-s1')
+    expect(prefix.slice(0, 6)).toEqual([
+      'systemd-run',
+      '--user',
+      '--scope',
+      '--quiet',
+      '--collect',
+      '--slice=heavy.slice',
+    ])
+    expect(prefix[6]).toMatch(/^--unit=pewpew-s1-[a-z0-9]+$/)
+    expect(prefix[7]).toBe('--property=ManagedOOMPreference=avoid')
+    expect(prefix[8]).toBe('--')
+  })
+
+  it('replaces characters that are invalid in a unit name', () => {
+    expect(buildSlicePrefix('heavy.slice', 'pewpew-a b/c')[6]).toMatch(/^--unit=pewpew-a_b_c-/)
+  })
+
+  it('wraps a local agent between the env scrub and the agent command', () => {
+    state.systemdSlice = 'heavy.slice'
+    createPty('s1', WORKTREE, { tool: 'claude' })
+    const argv = newSessionCall().slice(LOCAL_TMUX_PREFIX_LEN)
+    expect(argv.slice(0, AGENT_ENV_SCRUB.length)).toEqual(AGENT_ENV_SCRUB)
+    const rest = argv.slice(AGENT_ENV_SCRUB.length)
+    expect(rest[0]).toBe('systemd-run')
+    expect(rest).toContain('--slice=heavy.slice')
+    expect(rest.slice(rest.indexOf('--') + 1)).toEqual(buildAgentArgs({ tool: 'claude' }))
+    destroyPty('s1')
+  })
+
+  it('leaves the local agent command untouched when no slice is configured', () => {
+    createPty('s1', WORKTREE, { tool: 'claude' })
+    expect(newSessionCall()).not.toContain('systemd-run')
+    destroyPty('s1')
   })
 })
 
